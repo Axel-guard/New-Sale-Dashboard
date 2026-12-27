@@ -12,6 +12,17 @@ const app = new Hono<{ Bindings: Bindings }>()
 // Enable CORS
 app.use('/api/*', cors())
 
+// D1 rows-read fix: safe pagination params for list endpoints.
+// Default cap 5000 rows (frontend totals/dropdowns unaffected at current scale);
+// ?page=&limit= honoured when provided, limit clamped to [1, 5000].
+const pageParams = (c: any, defaultLimit = 5000) => {
+  const rawLimit = parseInt(c.req.query('limit') || '', 10);
+  const rawPage = parseInt(c.req.query('page') || '', 10);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 5000) : defaultLimit;
+  const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+  return { limit, offset: (page - 1) * limit };
+};
+
 // Serve static files from public/static
 app.use('/static/*', serveStatic({ root: './' }))
 
@@ -444,28 +455,28 @@ app.get('/api/reports/summary', async (c) => {
     const currentMonth = await env.DB.prepare(`
       SELECT SUM(total_amount) as total
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
     `).bind(currentMonthStart.toISOString()).first();
     
     // Previous month sales
     const previousMonth = await env.DB.prepare(`
       SELECT SUM(total_amount) as total
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?) AND DATE(sale_date) <= DATE(?)
+      WHERE sale_date >= date(?) AND sale_date < date(?,'+1 day')
     `).bind(previousMonthStart.toISOString(), previousMonthEnd.toISOString()).first();
     
     // Quarterly sales
     const quarterly = await env.DB.prepare(`
       SELECT SUM(total_amount) as total
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
     `).bind(quarterStart.toISOString()).first();
     
     // YTD sales
     const ytd = await env.DB.prepare(`
       SELECT SUM(total_amount) as total
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
     `).bind(yearStart.toISOString()).first();
     
     return c.json({
@@ -499,7 +510,7 @@ app.get('/api/reports/employee-comparison', async (c) => {
         SUM(total_amount) as total_revenue,
         ROUND(AVG(total_amount), 2) as avg_sale_value
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       GROUP BY employee_name
     `).bind(currentMonthStart.toISOString()).all();
     
@@ -509,7 +520,7 @@ app.get('/api/reports/employee-comparison', async (c) => {
         employee_name,
         SUM(total_amount) as total_revenue
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?) AND DATE(sale_date) <= DATE(?)
+      WHERE sale_date >= date(?) AND sale_date < date(?,'+1 day')
       GROUP BY employee_name
     `).bind(previousMonthStart.toISOString(), previousMonthEnd.toISOString()).all();
     
@@ -552,7 +563,7 @@ app.get('/api/reports/incentives', async (c) => {
         employee_name,
         SUM(subtotal) as total_without_tax
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       GROUP BY employee_name
     `).bind(currentMonthStart.toISOString()).all();
     
@@ -676,7 +687,7 @@ app.get('/api/reports/product-analysis', async (c) => {
         COUNT(DISTINCT s.order_id) as order_count
       FROM sale_items si
       JOIN sales s ON si.order_id = s.order_id
-      WHERE DATE(s.sale_date) >= DATE(?)
+      WHERE s.sale_date >= date(?)
       GROUP BY si.product_name
       ORDER BY total_revenue DESC
       LIMIT 50
@@ -705,7 +716,7 @@ app.get('/api/reports/customer-analysis', async (c) => {
         ROUND(AVG(total_amount), 2) as avg_order_value,
         SUM(balance_amount) as balance_pending
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       GROUP BY customer_name, company_name
       ORDER BY total_purchases DESC
       LIMIT 50
@@ -733,7 +744,7 @@ app.get('/api/reports/balance-payment-summary', async (c) => {
         SUM(balance_amount) as total_balance,
         COUNT(*) as pending_count
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       AND balance_amount > 0
     `).bind(currentMonthStart.toISOString()).first();
     
@@ -743,7 +754,7 @@ app.get('/api/reports/balance-payment-summary', async (c) => {
         SUM(balance_amount) as total_balance,
         COUNT(*) as pending_count
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       AND balance_amount > 0
     `).bind(quarterStart.toISOString()).first();
     
@@ -753,7 +764,7 @@ app.get('/api/reports/balance-payment-summary', async (c) => {
         SUM(balance_amount) as total_balance,
         COUNT(*) as pending_count
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       AND balance_amount > 0
     `).bind(yearStart.toISOString()).first();
     
@@ -807,7 +818,7 @@ app.get('/api/reports/balance-payment-employee', async (c) => {
         SUM(total_amount) as total_sales,
         SUM(amount_received) as total_received
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       AND balance_amount > 0
       GROUP BY employee_name
       ORDER BY total_balance DESC
@@ -851,7 +862,7 @@ app.get('/api/reports/balance-payment-details', async (c) => {
         balance_amount,
         customer_contact
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       AND balance_amount > 0
       ORDER BY balance_amount DESC
     `).bind(startDate.toISOString()).all();
@@ -879,7 +890,7 @@ app.get('/api/dashboard/summary', async (c) => {
         SUM(amount_received) as total_received,
         SUM(balance_amount) as total_balance
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       GROUP BY employee_name
       ORDER BY total_revenue DESC
     `).bind(firstDay.toISOString()).all();
@@ -895,7 +906,7 @@ app.get('/api/dashboard/summary', async (c) => {
         COUNT(*) as count,
         SUM(total_amount) as total_amount
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
       GROUP BY status
     `).bind(firstDay.toISOString()).all();
     
@@ -907,7 +918,7 @@ app.get('/api/dashboard/summary', async (c) => {
         SUM(amount_received) as total_received,
         SUM(balance_amount) as total_balance
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
     `).bind(firstDay.toISOString()).first();
     
     return c.json({
@@ -941,25 +952,33 @@ app.get('/api/sales/current-month', async (c) => {
         s.customer_contact = l.mobile_number 
         OR s.customer_contact = l.alternate_mobile
       )
-      WHERE DATE(s.sale_date) >= DATE(?)
+      WHERE s.sale_date >= date(?)
       ORDER BY s.updated_at DESC, s.sale_date DESC
     `).bind(firstDay.toISOString()).all();
     
-    // Get items and payments for each sale
-    const salesWithDetails = await Promise.all(sales.results.map(async (sale: any) => {
-      const items = await env.DB.prepare(`
-        SELECT * FROM sale_items WHERE order_id = ?
-      `).bind(sale.order_id).all();
-      
-      const payments = await env.DB.prepare(`
-        SELECT * FROM payment_history WHERE order_id = ? ORDER BY payment_date DESC
-      `).bind(sale.order_id).all();
-      
-      return {
-        ...sale,
-        items: items.results,
-        payments: payments.results
-      };
+    // D1 rows-read fix: batch items+payments in 2 queries (was 2 queries per sale).
+    // Scoped to current-month sales via the same date range, grouped in memory.
+    const allItems = await env.DB.prepare(`
+      SELECT * FROM sale_items
+      WHERE order_id IN (SELECT order_id FROM sales WHERE sale_date >= date(?))
+    `).bind(firstDay.toISOString()).all();
+    const allPayments = await env.DB.prepare(`
+      SELECT * FROM payment_history
+      WHERE order_id IN (SELECT order_id FROM sales WHERE sale_date >= date(?))
+      ORDER BY payment_date DESC
+    `).bind(firstDay.toISOString()).all();
+    const itemsByOrder: any = {};
+    const paymentsByOrder: any = {};
+    allItems.results.forEach((item: any) => {
+      (itemsByOrder[item.order_id] = itemsByOrder[item.order_id] || []).push(item);
+    });
+    allPayments.results.forEach((payment: any) => {
+      (paymentsByOrder[payment.order_id] = paymentsByOrder[payment.order_id] || []).push(payment);
+    });
+    const salesWithDetails = sales.results.map((sale: any) => ({
+      ...sale,
+      items: itemsByOrder[sale.order_id] || [],
+      payments: paymentsByOrder[sale.order_id] || []
     }));
     
     return c.json({ success: true, data: salesWithDetails });
@@ -988,27 +1007,34 @@ app.get('/api/sales/export-current-month', async (c) => {
         s.customer_contact = l.mobile_number 
         OR s.customer_contact = l.alternate_mobile
       )
-      WHERE DATE(s.sale_date) >= DATE(?)
+      WHERE s.sale_date >= date(?)
       ORDER BY s.updated_at DESC, s.sale_date DESC
     `).bind(firstDay.toISOString()).all();
     
-    // Get items and payments for each sale
-    const salesWithDetails = await Promise.all(sales.results.map(async (sale: any) => {
-      const items = await env.DB.prepare(`
-        SELECT * FROM sale_items WHERE order_id = ?
-      `).bind(sale.order_id).all();
-      
-      const payments = await env.DB.prepare(`
-        SELECT * FROM payment_history WHERE order_id = ? ORDER BY payment_date DESC
-      `).bind(sale.order_id).all();
-      
-      return {
-        ...sale,
-        items: items.results || [],
-        payments: payments.results || [],
-        items_count: items.results?.length || 0,
-        payments_count: payments.results?.length || 0
-      };
+    // D1 rows-read fix: batch items+payments in 2 queries (was 2 queries per sale).
+    const allItems = await env.DB.prepare(`
+      SELECT * FROM sale_items
+      WHERE order_id IN (SELECT order_id FROM sales WHERE sale_date >= date(?))
+    `).bind(firstDay.toISOString()).all();
+    const allPayments = await env.DB.prepare(`
+      SELECT * FROM payment_history
+      WHERE order_id IN (SELECT order_id FROM sales WHERE sale_date >= date(?))
+      ORDER BY payment_date DESC
+    `).bind(firstDay.toISOString()).all();
+    const itemsByOrder: any = {};
+    const paymentsByOrder: any = {};
+    allItems.results.forEach((item: any) => {
+      (itemsByOrder[item.order_id] = itemsByOrder[item.order_id] || []).push(item);
+    });
+    allPayments.results.forEach((payment: any) => {
+      (paymentsByOrder[payment.order_id] = paymentsByOrder[payment.order_id] || []).push(payment);
+    });
+    const salesWithDetails = sales.results.map((sale: any) => ({
+      ...sale,
+      items: itemsByOrder[sale.order_id] || [],
+      payments: paymentsByOrder[sale.order_id] || [],
+      items_count: (itemsByOrder[sale.order_id] || []).length,
+      payments_count: (paymentsByOrder[sale.order_id] || []).length
     }));
     
     return c.json({ 
@@ -1120,7 +1146,7 @@ app.get('/api/sales/monthly-total', async (c) => {
         SUM(amount_received) as total_received,
         SUM(balance_amount) as total_balance
       FROM sales
-      WHERE DATE(sale_date) >= DATE(?)
+      WHERE sale_date >= date(?)
     `).bind(firstDay.toISOString()).first();
     
     return c.json({ success: true, data: result });
@@ -1132,6 +1158,7 @@ app.get('/api/sales/monthly-total', async (c) => {
 // Get all sales (for sales database page)
 app.get('/api/sales', async (c) => {
   const { env } = c;
+  const { limit, offset } = pageParams(c, 1000); // previous hard-coded LIMIT 1000 kept as default
   
   try {
     // Fetch sales with customer_code from leads table (lookup by customer_contact)
@@ -1145,8 +1172,8 @@ app.get('/api/sales', async (c) => {
         OR s.customer_contact = l.alternate_mobile
       )
       ORDER BY s.sale_date DESC
-      LIMIT 1000
-    `).all();
+      LIMIT ? OFFSET ?
+    `).bind(limit, offset).all();
     
     return c.json({ success: true, data: sales.results });
   } catch (error) {
@@ -1221,6 +1248,7 @@ app.get('/api/sales/balance-payments', async (c) => {
       )
       WHERE s.balance_amount > 0
       ORDER BY s.sale_date DESC
+      LIMIT 5000
     `).all();
     
     return c.json({ success: true, data: sales.results });
@@ -1407,7 +1435,7 @@ app.get('/api/sales/balance-payment-history', async (c) => {
         s.customer_contact = l.mobile_number 
         OR s.customer_contact = l.alternate_mobile
       )
-      WHERE DATE(p.payment_date) >= DATE(?)
+      WHERE p.payment_date >= date(?)
       ORDER BY p.payment_date DESC
     `).bind(monthStartStr).all();
     
@@ -1484,7 +1512,9 @@ app.get('/api/leads', async (c) => {
       params = [searchTerm, searchTerm, searchTerm];
     }
     
-    query += ` ORDER BY CAST(customer_code AS INTEGER) ASC`;
+    const { limit, offset } = pageParams(c);
+    query += ` ORDER BY CAST(customer_code AS INTEGER) ASC LIMIT ? OFFSET ?`;
+    params = [...params, limit, offset];
     
     const leads = await env.DB.prepare(query).bind(...params).all();
     
@@ -2825,12 +2855,14 @@ app.post('/api/leads/upload-csv', async (c) => {
 // Get all customers
 app.get('/api/customers', async (c) => {
   const { env } = c;
+  const { limit, offset } = pageParams(c);
   
   try {
     const customers = await env.DB.prepare(`
       SELECT * FROM customers
       ORDER BY created_at DESC
-    `).all();
+      LIMIT ? OFFSET ?
+    `).bind(limit, offset).all();
     
     return c.json({ success: true, data: customers.results });
   } catch (error) {
@@ -2954,11 +2986,12 @@ app.post('/api/quotations', async (c) => {
 // Get all quotations
 app.get('/api/quotations', async (c) => {
   const { env } = c;
+  const { limit, offset } = pageParams(c);
   
   try {
     const quotations = await env.DB.prepare(`
-      SELECT * FROM quotations ORDER BY created_at DESC
-    `).all();
+      SELECT * FROM quotations ORDER BY created_at DESC LIMIT ? OFFSET ?
+    `).bind(limit, offset).all();
     
     return c.json({ success: true, data: quotations.results });
   } catch (error) {
@@ -3302,7 +3335,9 @@ app.get('/api/inventory', async (c) => {
       params.push(status);
     }
     
-    query += ' ORDER BY i.id ASC';
+    const { limit, offset } = pageParams(c);
+    query += ' ORDER BY i.id ASC LIMIT ? OFFSET ?';
+    params.push(limit, offset);
     
     const inventory = await env.DB.prepare(query).bind(...params).all();
     
@@ -5605,6 +5640,7 @@ app.delete('/api/inventory/:serialNo', async (c) => {
 // Get all orders for dropdown
 app.get('/api/orders', async (c) => {
   const { env } = c;
+  const { limit, offset } = pageParams(c);
   
   try {
     // Get orders from sales table with item count and dispatch count
@@ -5637,7 +5673,8 @@ app.get('/api/orders', async (c) => {
       LEFT JOIN dispatch_records dr ON dr.order_id = s.order_id
       GROUP BY s.order_id, s.customer_name, s.company_name, s.sale_date
       ORDER BY s.order_id DESC
-    `).all();
+      LIMIT ? OFFSET ?
+    `).bind(limit, offset).all();
     
     return c.json({ success: true, data: orders.results || [] });
   } catch (error) {
